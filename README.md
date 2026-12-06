@@ -43,7 +43,7 @@ Repository Android: [ShiroTenma/jeda-android](https://github.com/ShiroTenma/jeda
 - **Visual analysis:** Penerimaan frame dan pemrosesan melalui layanan klasifikasi visual.
 - **Risk aggregation:** Penggabungan hasil analisis visual dan konteks sesi melalui RRS.
 - **Cognitive message:** Endpoint untuk menghasilkan pesan intervensi berdasarkan konteks permintaan.
-- **Token-based access:** Header `X-Backend-Token` untuk endpoint analisis.
+- **Token-based access:** Header `Authorization: Bearer <BACKEND_TOKEN>` untuk endpoint analisis.
 - **Health check:** Endpoint publik untuk menguji ketersediaan backend.
 - **Automated tests:** Pengujian untuk API, skema, FDS, RRS, analisis visual, dan pesan kognitif.
 
@@ -92,17 +92,15 @@ python -c "import secrets; print(secrets.token_urlsafe(32))"
 
 Atur `BACKEND_TOKEN` di `.env` menggunakan hasil tersebut. Jangan mengunggah file `.env` atau token ke Git.
 
-**Penting:** Konfigurasi dibaca melalui environment variables di `app/config.py`. File `.env` tidak dibaca otomatis oleh aplikasi; jalankan Uvicorn dengan `--env-file .env` atau ekspor variabelnya ke environment.
+**Private deployment:** Run the launcher below from the repository root. It loads the existing `.env` before importing the app, refuses to start without its `BACKEND_TOKEN`, and binds only to `127.0.0.1:8000`. Plain `uvicorn app.main:app` does not automatically load `.env`. Use `--env-file` with the launcher to select another local environment file.
 
 Beberapa nilai FDS dapat dikonfigurasi melalui variabel berawalan `FDS_`. Default aktual didefinisikan di `app/config.py`. Komentar konfigurasi lama di `.env.example` mungkin tidak sepenuhnya sesuai dengan implementasi terbaru.
 
 ## Menjalankan Backend
 
 ```bash
-uv run uvicorn app.main:app --host 0.0.0.0 --port 8000 --env-file .env --reload
+uv run python -m app.serve
 ```
-
-Gunakan `--reload` hanya untuk development.
 
 Endpoint health lokal:
 
@@ -124,13 +122,10 @@ Dokumentasi API interaktif FastAPI tersedia secara default di `http://127.0.0.1:
 
 ## Koneksi dengan Android
 
-1. Jalankan Tailscale pada kedua perangkat dan sambungkan ke tailnet yang sama.
-2. Pastikan backend berjalan dan dapat diakses dari perangkat Android.
-3. Gunakan hostname MagicDNS `jeda-backend` jika sudah dikonfigurasi, atau gunakan IP Tailscale server.
-4. Atur host, port, dan token yang sama melalui konfigurasi koneksi pada aplikasi Android.
-5. Uji endpoint health terlebih dahulu sebelum menguji endpoint analisis.
-
-Alamat `0.0.0.0` digunakan sebagai bind address server, **bukan** alamat yang dimasukkan ke perangkat Android.
+1. Connect both devices to the same tailnet.
+2. Verify `tailscale serve status` shows HTTPS on port 443 proxying to `http://127.0.0.1:8000`. Use Serve, not Funnel, for private access.
+3. In Android Developer settings, open **App backend** to save the Serve hostname, port 443, HTTPS and the existing backend token. **Temporary QA backend** is separate and does not change the account and normal protection endpoint.
+4. Check `/health` for connectivity, then verify a protected FDS request with and without authorization. A healthy service alone does not prove scoring authorization.
 
 ## API
 
@@ -141,7 +136,7 @@ Alamat `0.0.0.0` digunakan sebagai bind address server, **bukan** alamat yang di
 | POST | `/api/analyze-frame` | Analisis frame dan agregasi risiko (RRS) | Token |
 | POST | `/api/cognitive-message` | Pesan intervensi kognitif | Token |
 
-Endpoint yang dilindungi menggunakan header `X-Backend-Token`. Untuk payload dan respons yang akurat, lihat skema di `app/schemas/` atau dokumentasi OpenAPI saat server berjalan.
+Scoring endpoints use `Authorization: Bearer <BACKEND_TOKEN>`. The engine credential is not an account-session token. See `app/schemas/` or FastAPI OpenAPI for request and response details.
 
 ## Model Visual dan Atribusi
 
