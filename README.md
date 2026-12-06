@@ -127,6 +127,10 @@ Dokumentasi API interaktif FastAPI tersedia secara default di `http://127.0.0.1:
 3. In Android Developer settings, open **App backend** to save the Serve hostname, port 443, HTTPS and the existing backend token. **Temporary QA backend** is separate and does not change the account and normal protection endpoint.
 4. Check `/health` for connectivity, then verify a protected FDS request with and without authorization. A healthy service alone does not prove scoring authorization.
 
+Android **App backend** uses the academic HTTPS endpoint by default. Saved custom endpoints are retained. **Temporary QA backend** never replaces the saved app endpoint.
+
+For live Scroll Guard troubleshooting, stop the existing backend in its terminal, then run `uv run python -m app.serve --diagnose-scoring`. The listener and authorization are unchanged. This flag prints `FDS POST /api/analyze-behavior status=<code>` without client addresses, query strings, headers, or bodies. Start without the flag to turn tracing off.
+
 ## API
 
 | Method | Endpoint | Fungsi | Autentikasi |
