@@ -61,3 +61,83 @@ def test_nighttime_context_multiplier():
     assert resp.ct == 1.5
     # 0.5 * 1.0 * 1.5 = 0.75
     assert resp.rrs == 0.75
+
+
+def test_rrs_elevated_band_and_two_observation_gate():
+    engine = RrsEngine()
+    # Elevated band: 0.40 <= rrs < 0.70 -> ELEVATED_MONITORING, 2s sampling
+    r_elevated = engine.evaluate("s_elev", 0.55, 10.0, 3, hour_of_day=12, now=100.0)
+    assert r_elevated.level == "ELEVATED"
+    assert r_elevated.action == "ELEVATED_MONITORING"
+    assert r_elevated.sampling_interval_seconds == 2
+    assert r_elevated.duration_seconds == 0
+
+    # Two high observations (still < 3 required) remain gated to ELEVATED_MONITORING
+    r1 = engine.evaluate("s_two", 0.90, 10.0, 3, hour_of_day=12, now=100.0)
+    r2 = engine.evaluate("s_two", 0.90, 10.0, 3, hour_of_day=12, now=103.0)
+    assert r1.action == "ELEVATED_MONITORING"
+    assert r2.level == "HIGH"
+    assert r2.action == "ELEVATED_MONITORING"
+
+
+def test_rolling_window_eviction_drops_stale_observations():
+    engine = RrsEngine(window_seconds=15.0)
+    engine.evaluate("s_evict", 0.90, 10.0, 3, hour_of_day=12, now=100.0)
+    engine.evaluate("s_evict", 0.90, 10.0, 3, hour_of_day=12, now=103.0)
+
+    # Advance past 15s window from both previous observations -> previous two evicted
+    r_fresh = engine.evaluate("s_evict", 0.90, 10.0, 3, hour_of_day=12, now=120.0)
+    assert r_fresh.action == "ELEVATED_MONITORING"
+    assert len(engine._history["s_evict"]) == 1
+
+
+def test_night_owl_hour_boundaries_and_context_disabled():
+    engine = RrsEngine(context_enabled=True)
+    assert engine.evaluate("h22", 0.50, 10.0, 0, hour_of_day=22).ct == 1.0
+    assert engine.evaluate("h23", 0.50, 10.0, 0, hour_of_day=23).ct == 1.5
+    assert engine.evaluate("h00", 0.50, 10.0, 0, hour_of_day=0).ct == 1.5
+    assert engine.evaluate("h03", 0.50, 10.0, 0, hour_of_day=3).ct == 1.5
+    assert engine.evaluate("h04", 0.50, 10.0, 0, hour_of_day=4).ct == 1.0
+
+    disabled = RrsEngine(context_enabled=False)
+    assert disabled.evaluate("h23_off", 0.50, 10.0, 0, hour_of_day=23).ct == 1.0
+
+
+def test_duration_escalation_step_exposure_bounds_and_session_isolation():
+    engine = RrsEngine()
+    # Exposure bounds: 0s -> dn=0.0, 15s -> clamped dn=1.0
+    assert engine.evaluate("exp0", 0.90, 0.0, 0, hour_of_day=12).dn == 0.0
+    assert engine.evaluate("exp15", 0.90, 15.0, 0, hour_of_day=12).dn == 1.0
+
+    # Session isolation + 4 soft interventions -> 60 + (4 - 3) * 30 = 90s
+    engine.evaluate("iso_a", 0.90, 10.0, 4, hour_of_day=12, now=10.0)
+    engine.evaluate("iso_a", 0.90, 10.0, 4, hour_of_day=12, now=12.0)
+    r_iso_b = engine.evaluate("iso_b", 0.90, 10.0, 4, hour_of_day=12, now=13.0)
+    assert r_iso_b.action == "ELEVATED_MONITORING"
+
+    r_iso_a = engine.evaluate("iso_a", 0.90, 10.0, 4, hour_of_day=12, now=14.0)
+    assert r_iso_a.action == "HARD_INTERVENTION"
+    assert r_iso_a.duration_seconds == 90
+
+
+def test_rrs_rejects_invalid_inputs_and_handles_zero_timestamp():
+    import math
+    engine = RrsEngine()
+    with pytest.raises(ValueError, match="hour_of_day"):
+        engine.evaluate("s", 0.5, 10.0, 0, hour_of_day=24, now=10.0)
+    with pytest.raises(ValueError, match="hour_of_day"):
+        engine.evaluate("s", 0.5, 10.0, 0, hour_of_day=-1, now=10.0)
+    with pytest.raises(ValueError, match="exposure_seconds"):
+        engine.evaluate("s", 0.5, -1.0, 0, hour_of_day=12, now=10.0)
+    with pytest.raises(ValueError, match="exposure_seconds"):
+        engine.evaluate("s", 0.5, math.nan, 0, hour_of_day=12, now=10.0)
+    with pytest.raises(ValueError, match="current_confidence"):
+        engine.evaluate("s", math.inf, 10.0, 0, hour_of_day=12, now=10.0)
+    with pytest.raises(ValueError, match="soft_intervention_count"):
+        engine.evaluate("s", 0.5, 10.0, -1, hour_of_day=12, now=10.0)
+    with pytest.raises(ValueError, match="session_id"):
+        engine.evaluate("   ", 0.5, 10.0, 0, hour_of_day=12, now=10.0)
+
+    # Timestamp now=0.0 is preserved rather than falling back to time.time()
+    engine.evaluate("zero_ts", 0.90, 10.0, 0, hour_of_day=12, now=0.0)
+    assert engine._history["zero_ts"][0].timestamp == 0.0

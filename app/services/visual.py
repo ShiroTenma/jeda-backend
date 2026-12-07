@@ -1,9 +1,14 @@
 import io
+import logging
+import os
 import time
 from pathlib import Path
 import numpy as np
 from PIL import Image
 import onnxruntime as ort
+
+logger = logging.getLogger("uvicorn.error")
+
 
 class VisualClassifier:
     """Singleton ONNX inference engine using CPUExecutionProvider."""
@@ -41,6 +46,9 @@ class VisualClassifier:
     def preprocess(self, image_bytes: bytes) -> np.ndarray:
         """Decodes image bytes, resizes to 224x224 RGB, normalizes to NCHW float32."""
         image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+        return self._preprocess_image(image)
+
+    def _preprocess_image(self, image: Image.Image) -> np.ndarray:
         image = image.resize((224, 224), Image.Resampling.BILINEAR)
         arr = np.array(image, dtype=np.float32) / 255.0  # [224, 224, 3]
         
@@ -63,9 +71,25 @@ class VisualClassifier:
     def infer(self, image_bytes: bytes) -> tuple[float, float]:
         """Runs inference. Returns (risk_confidence: float [0..1], latency_ms: float)."""
         t0 = time.perf_counter()
-        tensor = self.preprocess(image_bytes)
-        outputs = self.session.run([self.output_name], {self.input_name: tensor})
+        with Image.open(io.BytesIO(image_bytes)) as source:
+            image = source.convert("RGB")
+        scores = {"full": self._infer_image(image)}
+        # Bounded experiment: three overlapping square crops on portrait screens.
+        if os.getenv("JEDA_VISUAL_REGIONS", "1") == "1":
+            width, height = image.size
+            if height >= 1.5 * width and width >= 224:
+                for name, y in (("upper", 0), ("middle", (height-width)//2), ("lower", height-width)):
+                    scores[name] = self._infer_image(image.crop((0, y, width, y+width)))
+        confidence = max(scores.values())
         latency_ms = (time.perf_counter() - t0) * 1000.0
+        logger.info("JEDA_VISUAL %s selected=%.4f latency_ms=%.1f",
+                    " ".join(f"{name}={score:.4f}" for name, score in scores.items()),
+                    confidence, latency_ms)
+        return confidence, latency_ms
+
+    def _infer_image(self, image: Image.Image) -> float:
+        tensor = self._preprocess_image(image)
+        outputs = self.session.run([self.output_name], {self.input_name: tensor})
 
         raw_out = outputs[0][0]
         if len(raw_out) == 5:
@@ -83,4 +107,6 @@ class VisualClassifier:
             probs = raw_out
             risk_confidence = float(probs[1]) if len(probs) > 1 else float(probs[0])
 
-        return risk_confidence, latency_ms
+        if not np.isfinite(risk_confidence) or not 0.0 <= risk_confidence <= 1.000001:
+            raise ValueError("Invalid classifier confidence")
+        return min(risk_confidence, 1.0)

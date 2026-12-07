@@ -1,3 +1,4 @@
+import math
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -18,8 +19,10 @@ class RrsEngine:
         t_ref: float = 10.0,
         context_enabled: bool = True,
         night_multiplier: float = 1.5,
-        elevated_threshold: float = 0.40,
-        high_threshold: float = 0.70,
+        elevated_threshold: float = 0.30,
+        high_threshold: float = 0.50,
+        # Obsolete legacy parameter retained only for constructor signature compatibility;
+        # Extended Pause (HARD_INTERVENTION) does not require prior Mindful Pauses.
         required_soft_interventions: int = 3
     ):
         self.window_seconds = window_seconds
@@ -34,7 +37,9 @@ class RrsEngine:
         self._history: Dict[str, deque[Observation]] = {}
 
     def add_observation(self, session_id: str, confidence: float, now: float | None = None) -> List[float]:
-        now = now or time.time()
+        now = time.time() if now is None else now
+        if not math.isfinite(now):
+            raise ValueError("now timestamp must be finite.")
         if session_id not in self._history:
             self._history[session_id] = deque()
 
@@ -56,6 +61,17 @@ class RrsEngine:
         hour_of_day: int = 12,
         now: float | None = None
     ) -> RrsAnalysisResponse:
+        if not session_id or not session_id.strip():
+            raise ValueError("session_id must not be blank.")
+        if not math.isfinite(current_confidence) or not (0.0 <= current_confidence <= 1.0):
+            raise ValueError("current_confidence must be finite and between 0.0 and 1.0.")
+        if not math.isfinite(exposure_seconds) or exposure_seconds < 0.0:
+            raise ValueError("exposure_seconds must be a finite non-negative number.")
+        if soft_intervention_count < 0:
+            raise ValueError("soft_intervention_count must be non-negative.")
+        if not (0 <= hour_of_day <= 23):
+            raise ValueError("hour_of_day must be within 0..23.")
+
         observations = self.add_observation(session_id, current_confidence, now)
 
         # 1. Calculate Pavg from up to latest 3 observations
@@ -73,6 +89,21 @@ class RrsEngine:
         raw_rrs = p_avg * dn * ct
         rrs = min(max(raw_rrs, 0.0), 1.0)
 
+        level, action, duration, sampling_interval = self.decide(rrs, len(recent), soft_intervention_count)
+        return RrsAnalysisResponse(
+            visual_confidence=round(current_confidence, 4),
+            p_avg=round(p_avg, 4),
+            dn=round(dn, 4),
+            ct=round(ct, 2),
+            rrs=round(rrs, 4),
+            level=level,
+            action=action,
+            duration_seconds=duration,
+            sampling_interval_seconds=sampling_interval
+        )
+
+    def decide(self, rrs: float, observation_count: int, soft_intervention_count: int) -> tuple[str, str, int, int]:
+        """Map the unrounded aggregate and observation count to the existing policy."""
         # 5. Multi-gate decision policy
         level = "NORMAL"
         action = "NONE"
@@ -95,7 +126,7 @@ class RrsEngine:
             # Gating rules:
             # - Must have at least 3 valid observations
             # - For visual path (especially browsers), sustained high visual risk triggers HARD_INTERVENTION directly
-            has_3_obs = len(recent) >= 3
+            has_3_obs = observation_count >= 3
 
             if has_3_obs:
                 action = "HARD_INTERVENTION"
@@ -104,15 +135,4 @@ class RrsEngine:
                 duration = min(60 + extra * 30, 180)
             else:
                 action = "ELEVATED_MONITORING"
-
-        return RrsAnalysisResponse(
-            visual_confidence=round(current_confidence, 4),
-            p_avg=round(p_avg, 4),
-            dn=round(dn, 4),
-            ct=round(ct, 2),
-            rrs=round(rrs, 4),
-            level=level,
-            action=action,
-            duration_seconds=duration,
-            sampling_interval_seconds=sampling_interval
-        )
+        return level, action, duration, sampling_interval

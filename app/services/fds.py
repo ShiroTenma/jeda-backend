@@ -10,6 +10,7 @@ types the action as a Literal, so a hard block is unrepresentable on this path.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from app.config import FdsConfig
@@ -60,10 +61,14 @@ def score(inputs: NormalizedInputs, config: FdsConfig) -> float:
         + config.session_weight * inputs.session
         - config.idle_recovery * inputs.idle
     )
+    if not math.isfinite(combined):
+        raise ValueError("FDS computation encountered a non-finite value.")
     return 100.0 * _clip01(combined)
 
 
 def classify(fds: float, config: FdsConfig) -> str:
+    if not math.isfinite(fds):
+        raise ValueError("fds must be a finite number.")
     if fds >= config.high_threshold:
         return HIGH
     if fds >= config.normal_threshold:
@@ -86,7 +91,11 @@ def evaluate(
     config: FdsConfig,
 ) -> BehaviorAnalysisResponse:
     inputs = normalize(request, config)
-    fds = score(inputs, config)
+    return decide(score(inputs, config), request.soft_intervention_count_24h, config)
+
+
+def decide(fds: float, count: int, config: FdsConfig) -> BehaviorAnalysisResponse:
+    """Map an unrounded FDS to the existing server-owned policy."""
     level = classify(fds, config)
 
     if level == NORMAL:
@@ -101,5 +110,5 @@ def evaluate(
         fds=round(fds, 2),
         level=level,
         action=ACTION_SOFT,
-        cooldown_seconds=soft_duration(request.soft_intervention_count_24h, config),
+        cooldown_seconds=soft_duration(count, config),
     )

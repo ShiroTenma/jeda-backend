@@ -215,3 +215,29 @@ def test_fds_is_monotonic_in_scrolling() -> None:
         scored = fds.score(fds.normalize(make_request(scroll_events=scroll), CONFIG), CONFIG)
         assert scored >= previous
         previous = scored
+
+
+def test_partial_idle_recovery_reduces_score_without_zeroing() -> None:
+    request = make_request(
+        scroll_events=60,
+        social_app_switches=6,
+        active_social_session_seconds=300.0,
+        idle_seconds=30.0,
+    )
+    # 100.0 activity minus 0.30 * (30/60) * 100 = 85.0
+    assert fds.score(fds.normalize(request, CONFIG), CONFIG) == pytest.approx(85.0)
+
+
+def test_ratio_guards_non_positive_maximum_and_negative_soft_count() -> None:
+    assert fds._ratio(50.0, 0.0) == 0.0
+    assert fds._ratio(50.0, -10.0) == 0.0
+    assert fds._clip01(-0.5) == 0.0
+    assert fds.soft_duration(-1, CONFIG) == CONFIG.soft_1_seconds
+
+
+def test_non_finite_fds_values_are_rejected() -> None:
+    import math
+    with pytest.raises(ValueError, match="finite"):
+        fds.classify(math.nan, CONFIG)
+    with pytest.raises(ValueError, match="finite"):
+        fds.classify(math.inf, CONFIG)

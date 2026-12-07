@@ -22,6 +22,10 @@ htmlcov/
 .env
 .env.local
 
+# Local application database and SQLite sidecars
+/jeda.db
+/jeda.db-*
+
 # IDE
 .vscode/
 .idea/

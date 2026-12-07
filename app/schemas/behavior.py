@@ -11,25 +11,32 @@ recorded snapshots.
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class BehaviorAnalysisRequest(BaseModel):
-    session_id: str = Field(min_length=1)
-    request_id: str = Field(min_length=1)
+    session_id: str = Field(min_length=1, max_length=128)
+    request_id: str = Field(min_length=1, max_length=128)
     observation_window_seconds: int = Field(ge=1)
 
     scroll_events: int = Field(ge=0)
     social_app_switches: int = Field(ge=0)
-    active_social_session_seconds: float = Field(ge=0)
-    idle_seconds: float = Field(ge=0)
+    active_social_session_seconds: float = Field(ge=0, allow_inf_nan=False)
+    idle_seconds: float = Field(ge=0, allow_inf_nan=False)
 
     foreground_package: str | None = None
     soft_intervention_count_24h: int = Field(default=0, ge=0)
 
+    @field_validator("session_id", "request_id")
+    @classmethod
+    def validate_non_blank_identifier(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Identifier must not be blank.")
+        return value
+
 
 class BehaviorAnalysisResponse(BaseModel):
-    fds: float = Field(ge=0.0, le=100.0)
+    fds: float = Field(ge=0.0, le=100.0, allow_inf_nan=False)
     level: Literal["NORMAL", "ELEVATED", "HIGH"]
 
     # FDS may only ever ask for a soft intervention (FR-10, Appendix D.3). Encoding
